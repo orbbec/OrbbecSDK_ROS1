@@ -339,6 +339,7 @@ class OBCameraNode {
   void setupTopics();
 
   void setupPipelineConfig();
+  void validateFrameAggregation(const std::map<stream_index_pair, bool> &enabled) const;
 
   void setupPublishers();
 

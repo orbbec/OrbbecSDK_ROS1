@@ -21,6 +21,7 @@
     <!-- SDK JSON preset import/export -->
     <arg name="config_file_path" default=""/>
     <arg name="load_config_json_file_path" default=""/>
+    <arg name="frame_aggregate_mode" default=""/> <!-- full_frame, color_frame, ANY, disable, depth_ir_pair, color_depth_pair -->
     <arg name="export_config_json_file_path" default=""/>
     <arg name="monitor_poll_interval_sec" default="-1"/>
 
@@ -85,6 +86,7 @@
             <param name="diagnostics_frequency" value="$(arg diagnostics_frequency)"/>
             <param name="config_file_path" value="$(arg config_file_path)"/>
             <param name="load_config_json_file_path" value="$(arg load_config_json_file_path)"/>
+            <param name="frame_aggregate_mode" if="$(eval arg('frame_aggregate_mode') != '')" value="$(arg frame_aggregate_mode)"/>
             <param name="export_config_json_file_path" value="$(arg export_config_json_file_path)"/>
             <param name="monitor_poll_interval_sec" value="$(arg monitor_poll_interval_sec)"/>
 

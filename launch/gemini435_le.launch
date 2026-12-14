@@ -188,7 +188,7 @@
     <arg name="enable_firmware_log" default="false"/>
     <arg name="monitor_poll_interval_sec" default="-1"/>
     <arg name="enable_hardware_reset" default="false"/>
-    <arg name="frame_aggregate_mode" default="ANY"/><!-- full_frame,color_frame,ANY or disable -->
+    <arg name="frame_aggregate_mode" default=""/> <!-- full_frame, color_frame, ANY, disable, depth_ir_pair, color_depth_pair -->
 
     <!-- Force IP parameters -->
     <arg name="force_ip_enable" default="false"/> <!-- Whether to enable the Force IP function -->
@@ -368,7 +368,7 @@
             <param name="enable_firmware_log" value="$(arg enable_firmware_log)"/>
             <param name="monitor_poll_interval_sec" value="$(arg monitor_poll_interval_sec)"/>
             <param name="enable_hardware_reset" value="$(arg enable_hardware_reset)"/>
-            <param name="frame_aggregate_mode" value="$(arg frame_aggregate_mode)"/>
+            <param name="frame_aggregate_mode" if="$(eval arg('frame_aggregate_mode') != '')" value="$(arg frame_aggregate_mode)"/>
             <param name="force_ip_enable" value="$(arg force_ip_enable)"/>
             <param name="force_ip_mac" value="$(arg force_ip_mac)"/>
             <param name="force_ip_address" value="$(arg force_ip_address)"/>

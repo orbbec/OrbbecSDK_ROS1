@@ -214,8 +214,7 @@ void OBCameraNode::setupCameraCtrlServices() {
         advertiseCameraService<std_srvs::SetBoolRequest, std_srvs::SetBoolResponse>(
             service_name, [this, stream_index](std_srvs::SetBoolRequest& request,
                                                std_srvs::SetBoolResponse& response) {
-              response.success = this->toggleSensorCallback(request, response, stream_index);
-              return response.success;
+              return this->toggleSensorCallback(request, response, stream_index);
             });
     service_name = "/" + camera_name_ + "/" + "get_" + stream_name + "_camera_info";
     get_camera_info_srv_[stream_index] =
@@ -1767,6 +1766,9 @@ bool OBCameraNode::toggleSensor(const stream_index_pair& stream_index, bool enab
                                 std::string& msg) {
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
   try {
+    auto requested = enable_stream_;
+    requested[stream_index] = enabled;
+    validateFrameAggregation(requested);
     stopStreams();
     stopColorFrameThreads();
     clearColorFrameQueues();
@@ -2383,6 +2385,10 @@ bool OBCameraNode::setImageRegistrationModeCallback(SetStringRequest& request,
     return false;
   }
 
+  if (frame_aggregate_mode_ == "depth_ir_pair" && (mode == "SW_D2C" || mode == "SW_C2D")) {
+    response.message = "Software alignment requires color and depth in the same frame set";
+    return false;
+  }
   const bool old_depth_registration = depth_registration_;
   const std::string old_align_mode = align_mode_;
   const OBStreamType old_align_target_stream = align_target_stream_;

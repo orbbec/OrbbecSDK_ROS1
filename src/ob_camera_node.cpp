@@ -184,6 +184,7 @@ void OBCameraNode::init() {
   setupUndistortionFilters();
   selectBaseStream();
   setupProfiles();
+  validateFrameAggregation(enable_stream_);
   setupFrameTimestampCsvLogger();
   if (enable_enhanced_depth_.load()) {
     std::string message;
@@ -819,9 +820,9 @@ void OBCameraNode::getParameters() {
   offset_index1_ = nh_private_.param<int>("offset_index1", -1);
   sync_io_voltage_level_ = nh_private_.param<int>("sync_io_voltage_level", -1);
   frame_aggregate_mode_ = nh_private_.param<std::string>("frame_aggregate_mode", "ANY");
-  frame_aggregate_mode_ =
-      normalizeClosedSetParameterValue("frame_aggregate_mode", frame_aggregate_mode_,
-                                       {"full_frame", "color_frame", "ANY", "disable"}, "ANY");
+  frame_aggregate_mode_ = normalizeClosedSetParameterValue(
+      "frame_aggregate_mode", frame_aggregate_mode_,
+      {"full_frame", "color_frame", "ANY", "disable", "depth_ir_pair", "color_depth_pair"}, "ANY");
   interleave_ae_mode_ = nh_private_.param<std::string>("interleave_ae_mode", "");
   interleave_frame_enable_ = nh_private_.param<bool>("interleave_frame_enable", false);
   interleave_skip_enable_ = nh_private_.param<bool>("interleave_skip_enable", false);
@@ -1066,6 +1067,9 @@ void OBCameraNode::startStreams() {
         this->onNewFrameSetCallback(frame_set);
       });
     } catch (const ob::Error& e) {
+      if (frame_aggregate_mode_ == "depth_ir_pair") {
+        throw;
+      }
       ROS_ERROR_STREAM("failed to start pipeline: " << orbbec_camera::formatObErrorWithStatus(e)
                                                     << " try to disable ir stream try again");
       enable_stream_[INFRA0] = false;

@@ -28,6 +28,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <boost/filesystem.hpp>
+#include <unistd.h>
 
 namespace orbbec_camera {
 
@@ -72,7 +73,7 @@ boost::filesystem::path resolveConfigJsonFilePath(const std::string& file_path) 
   return path.lexically_normal();
 }
 
-bool configJsonContainsApplicationConfig(const std::string& file_path) {
+bool configJsonContainsApplicationConfig(const std::string& file_path, std::string& pair_mode) {
   if (file_path.empty()) {
     return false;
   }
@@ -85,6 +86,15 @@ bool configJsonContainsApplicationConfig(const std::string& file_path) {
   try {
     nlohmann::json config_json;
     config_file >> config_json;
+    if (config_json.contains("orbbec_ros") && config_json["orbbec_ros"].is_object()) {
+      const auto& settings = config_json["orbbec_ros"];
+      if (settings.contains("frame_aggregate_mode")) {
+        const auto& mode = settings["frame_aggregate_mode"];
+        if (mode == "depth_ir_pair" || mode == "color_depth_pair") {
+          pair_mode = mode.get<std::string>();
+        }
+      }
+    }
     return config_json.contains("application_config");
   } catch (const std::exception& e) {
     ROS_WARN_STREAM("Config JSON application_config check failed file="
@@ -352,7 +362,16 @@ void OBCameraNode::loadConfigJson() {
 }
 
 void OBCameraNode::syncConfigJsonApplicationConfig() {
-  if (!config_json_loaded_ || !configJsonContainsApplicationConfig(load_config_json_file_path_)) {
+  if (!config_json_loaded_) {
+    return;
+  }
+  std::string pair_mode;
+  const bool has_application_config =
+      configJsonContainsApplicationConfig(load_config_json_file_path_, pair_mode);
+  if (!pair_mode.empty() && !isLaunchParamProvided("frame_aggregate_mode")) {
+    frame_aggregate_mode_ = pair_mode;
+  }
+  if (!has_application_config) {
     return;
   }
 
@@ -441,7 +460,7 @@ void OBCameraNode::syncConfigJsonApplicationConfig() {
       if (!isLaunchParamProvided("enable_frame_sync")) {
         enable_frame_sync_ = point_cloud_config->isFrameSyncEnabled();
       }
-      if (!isLaunchParamProvided("frame_aggregate_mode")) {
+      if (pair_mode.empty() && !isLaunchParamProvided("frame_aggregate_mode")) {
         frame_aggregate_mode_ = point_cloud_config->isAllFrameTypeRequired() ? "full_frame" : "ANY";
       }
 
@@ -627,7 +646,32 @@ bool OBCameraNode::exportConfigJsonToFile(const std::string& file_path, std::str
     syncApplicationSensorConfigForExport();
     syncApplicationPointCloudConfigForExport();
     syncApplicationHdrMergeConfigForExport();
-    device_->exportSettingsAsPresetJsonFile(resolved_file_path_str.c_str());
+    if (frame_aggregate_mode_ == "depth_ir_pair" || frame_aggregate_mode_ == "color_depth_pair") {
+      // The SDK only persists all_frame_type_required. Keep the ROS pairing mode alongside it.
+      auto temporary = resolved_file_path_str + ".XXXXXX.json";
+      const int fd = mkstemps(temporary.data(), 5);
+      if (fd < 0) {
+        throw std::runtime_error("Cannot create temporary preset file");
+      }
+      close(fd);
+      try {
+        device_->exportSettingsAsPresetJsonFile(temporary.c_str());
+        nlohmann::json preset;
+        std::ifstream(temporary) >> preset;
+        preset["orbbec_ros"]["frame_aggregate_mode"] = frame_aggregate_mode_;
+        std::ofstream output;
+        output.exceptions(std::ios::failbit | std::ios::badbit);
+        output.open(temporary);
+        output << preset.dump(2) << '\n';
+        output.close();
+        boost::filesystem::rename(temporary, resolved_file_path);
+      } catch (...) {
+        std::remove(temporary.c_str());
+        throw;
+      }
+    } else {
+      device_->exportSettingsAsPresetJsonFile(resolved_file_path_str.c_str());
+    }
     if (!boost::filesystem::exists(resolved_file_path)) {
       message = "Failed to export config json file: file not found after export path=" +
                 resolved_file_path_str;
@@ -4331,6 +4375,28 @@ void OBCameraNode::setupCameraInfo() {
   }
 }
 
+void OBCameraNode::validateFrameAggregation(
+    const std::map<stream_index_pair, bool>& enabled) const {
+  if (frame_aggregate_mode_ != "depth_ir_pair" && frame_aggregate_mode_ != "color_depth_pair") {
+    return;
+  }
+  if (!enable_pipeline_) {
+    throw StreamConfigurationError(frame_aggregate_mode_ + " requires enable_pipeline");
+  }
+  if (frame_aggregate_mode_ == "depth_ir_pair") {
+    if (!enabled.at(DEPTH) || !(enabled.at(INFRA0) || enabled.at(INFRA1))) {
+      throw StreamConfigurationError("depth_ir_pair requires depth and IR or left IR");
+    }
+    if (depth_registration_ && align_mode_ == "SW") {
+      throw StreamConfigurationError(
+          "depth_ir_pair emits color separately. Disable software alignment or use "
+          "color_depth_pair");
+    }
+  } else if (!enabled.at(COLOR) || !enabled.at(DEPTH)) {
+    throw StreamConfigurationError("color_depth_pair requires color and depth");
+  }
+}
+
 void OBCameraNode::setupPipelineConfig() {
   if (pipeline_config_) {
     pipeline_config_.reset();
@@ -4367,6 +4433,10 @@ void OBCameraNode::setupPipelineConfig() {
     pipeline_config_->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_FULL_FRAME_REQUIRE);
   } else if (frame_aggregate_mode_ == "color_frame") {
     pipeline_config_->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_COLOR_FRAME_REQUIRE);
+  } else if (frame_aggregate_mode_ == "depth_ir_pair") {
+    pipeline_config_->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_DEPTH_IR_PAIR);
+  } else if (frame_aggregate_mode_ == "color_depth_pair") {
+    pipeline_config_->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_COLOR_DEPTH_PAIR);
   } else if (frame_aggregate_mode_ == "disable") {
     pipeline_config_->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_DISABLE);
   } else {
