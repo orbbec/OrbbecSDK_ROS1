@@ -374,6 +374,8 @@ std::shared_ptr<ob::Device> OBCameraNodeDriver::selectDevice(
   } else if (!usb_port_.empty()) {
     ROS_INFO_STREAM("Connecting to device with usb port: " << usb_port_);
     device = selectDeviceByUSBPort(list, usb_port_);
+  } else if (!gmsl_serial_number_.empty()) {
+    device = selectDeviceBySerialNumber(list, gmsl_serial_number_);
   } else if (device_num_ == 1) {
     ROS_INFO_STREAM("Connecting to the default device");
     return list->getDevice(0, device_access_mode_);
@@ -547,6 +549,14 @@ void OBCameraNodeDriver::initializeDevice(const std::shared_ptr<ob::Device> &dev
     ROS_WARN("device_ is not null, reset device_");
     device_.reset();
   }
+  const auto info = device->getDeviceInfo();
+  if (!playback_device_) {
+    const auto connection = info->getConnectionType();
+    const bool is_gmsl = connection && std::string(connection) == "GMSL2";
+    const auto serial = is_gmsl ? info->getSerialNumber() : nullptr;
+    gmsl_serial_number_ = serial ? serial : "";
+    reconnect_gmsl_ = is_gmsl;
+  }
   if (enable_hardware_reset_ && !hardware_reset_done_) {
     ROS_INFO("initializeDevice call reboot device use hardware reset");
     device->reboot();
@@ -556,7 +566,7 @@ void OBCameraNodeDriver::initializeDevice(const std::shared_ptr<ob::Device> &dev
     return;
   }
   device_ = device;
-  device_info_ = device_->getDeviceInfo();
+  device_info_ = info;
   device_uid_ = device_info_->uid();
   CHECK_NOTNULL(device_.get());
   const bool should_delay_stream_start = delay_stream_start_after_reconnect_.exchange(false) &&
@@ -788,6 +798,20 @@ void OBCameraNodeDriver::checkConnectionTimer() {
 
   if (!device_connected_) {
     ROS_DEBUG_STREAM("wait for device " << serial_number_ << " to be connected");
+    // GMSL does not always deliver hotplug events. Reuse the existing one-second wall timer.
+    if (reconnect_gmsl_ && !reset_device_ && !stream_configuration_error_) {
+      try {
+        ctx_->refreshDevices();
+        auto list = ctx_->queryDeviceList();
+        if (list->getCount() != 0) {
+          deviceConnectCallback(list);
+        }
+      } catch (const ob::Error &e) {
+        ROS_WARN_STREAM_THROTTLE(5.0, "GMSL refresh failed: " << formatObErrorWithStatus(e));
+      } catch (const std::exception &e) {
+        ROS_WARN_STREAM_THROTTLE(5.0, "GMSL refresh failed: " << e.what());
+      }
+    }
   } else if (!ob_camera_node_ && !ob_lidar_node_) {
     device_connected_ = false;
   }
@@ -852,7 +876,7 @@ void OBCameraNodeDriver::queryDevice() {
         return;
       }
       deviceConnectCallback(list);
-      if (hardware_reset_done_) {
+      if (hardware_reset_done_ || reconnect_gmsl_) {
         break;
       }
     }
@@ -1008,6 +1032,10 @@ bool OBCameraNodeDriver::rebootDeviceServiceCallback(std_srvs::EmptyRequest &req
         ob_camera_node_->rebootDevice();
       } else if (ob_lidar_node_) {
         ob_lidar_node_->rebootDevice();
+      }
+      if (reconnect_gmsl_) {
+        reset_device_ = true;
+        reset_device_cv_.notify_all();
       }
     }
 
