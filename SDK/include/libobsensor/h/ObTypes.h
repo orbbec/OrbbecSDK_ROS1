@@ -1432,12 +1432,32 @@ typedef enum {
      * @attention In this mode, the user may return null when getting the specified type of data frame from the acquired FrameSet
      */
     OB_FRAME_AGGREGATE_OUTPUT_ANY_SITUATION,
+
     /**
      * @brief Disable Frame Aggreate
      *
      * @attention In this mode, All types of data frames will output independently.
      */
     OB_FRAME_AGGREGATE_OUTPUT_DISABLE,
+
+    /**
+     * @brief Output Depth/IR pairs and other streams independently.
+     * @details Each FrameSet contains either a Depth/IR pair or one frame from another enabled stream.
+     *          Other streams do not wait for the pair. Pairing follows the pipeline frame synchronization setting;
+     *          when synchronization is disabled, frames are paired in arrival order.
+     * @attention Depth and either IR or left IR must be enabled. The partner is selected when the configuration is applied;
+     *            IR takes priority over left IR.
+     */
+    OB_FRAME_AGGREGATE_OUTPUT_DEPTH_IR_PAIR,
+
+    /**
+     * @brief Output Color/Depth pairs and other streams independently.
+     * @details Each FrameSet contains either a Color/Depth pair or one frame from another enabled stream.
+     *          Other streams do not wait for the pair. Pairing follows the pipeline frame synchronization setting;
+     *          when synchronization is disabled, frames are paired in arrival order.
+     * @attention Color and Depth streams must be enabled.
+     */
+    OB_FRAME_AGGREGATE_OUTPUT_COLOR_DEPTH_PAIR,
 } OB_FRAME_AGGREGATE_OUTPUT_MODE,
     OBFrameAggregateOutputMode, ob_frame_aggregate_output_mode;
 #define OB_FRAME_AGGREGATE_OUTPUT_FULL_FRAME_REQUIRE OB_FRAME_AGGREGATE_OUTPUT_ALL_TYPE_FRAME_REQUIRE
@@ -1981,6 +2001,13 @@ typedef enum {
      * @brief disparity search range
      */
     OB_FRAME_METADATA_TYPE_DISPARITY_SEARCH_RANGE = 33,
+
+    /**
+     * @brief Frame Synchronization Input (FSIN) timestamp, in the same unit as the frame timestamp.
+     * @details Approximates the FSIN signal reception time and can replace the frame timestamp when needed.
+     * @attention Missing metadata or a value of 0 indicates no FSIN signal.
+     */
+    OB_FRAME_METADATA_TYPE_FSIN_TIMESTAMP = 34,
 
     /**
      * @brief The number of frame metadata types, using for types iterating

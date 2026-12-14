@@ -125,6 +125,21 @@ public:
     }
 
     /**
+     * @brief Refresh the enumerated device list.
+     *
+     * @details On success, the device list is updated before returning. Call queryDeviceList() to obtain the refreshed list.
+     * Previously obtained device lists remain unchanged. Actual device changes are reported asynchronously through the registered device changed callbacks.
+     * Unchanged devices are not recreated.
+     *
+     * @attention The refresh affects the shared device manager used by all Context instances.
+     */
+    void refreshDevices() const {
+        ob_error *error = nullptr;
+        ob_context_refresh_devices(impl_, &error);
+        Error::handle(&error);
+    }
+
+    /**
      * @brief enable or disable net device enumeration.
      * @brief after enable, the net device will be discovered automatically and can be retrieved by @ref queryDeviceList. The default state can be set in the
      * configuration file.

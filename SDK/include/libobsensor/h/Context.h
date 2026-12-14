@@ -53,6 +53,20 @@ OB_EXPORT void ob_delete_context(ob_context *context, ob_error **error);
 OB_EXPORT ob_device_list *ob_query_device_list(ob_context *context, ob_error **error);
 
 /**
+ * @brief Refresh the enumerated device list.
+ *
+ * @details On success, the device list is updated before this function returns. Call @ref ob_query_device_list to obtain the refreshed list.
+ * Previously obtained device lists remain unchanged. Actual device changes are reported asynchronously through the registered device changed callbacks.
+ * Unchanged devices are not recreated.
+ *
+ * @attention All context instances share the same underlying device manager; a refresh is visible to all of them.
+ *
+ * @param[in] context Pointer to the context object
+ * @param[out] error Pointer to an error object that will be populated if an error occurs during the refresh
+ */
+OB_EXPORT void ob_context_refresh_devices(ob_context *context, ob_error **error);
+
+/**
  * @brief Enable or disable network device enumeration
  * @brief After enabling, the network device will be automatically discovered and can be retrieved through @ref ob_query_device_list. The default state can be
  * set in the configuration file.

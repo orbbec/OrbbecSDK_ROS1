@@ -735,6 +735,13 @@ typedef enum {
     OB_PROP_ACTION_GROUP_MASK_INT = 301,
 
     /**
+     * @brief Maximum number of IMU frames packed by the firmware in one packet.
+     * @note Value range is 0-9: 0 lets the firmware adjust the packet size automatically,
+     *       1-9 set an explicit frame count.
+     */
+    OB_PROP_IMU_MAX_FRAMES_PER_PACKET_INT = 316,
+
+    /**
      * @brief Baseline calibration parameters
      */
     OB_STRUCT_BASELINE_CALIBRATION_PARAM = 1002,
