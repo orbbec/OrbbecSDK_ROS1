@@ -3109,6 +3109,17 @@ void OBCameraNode::setupDevices() {
         ROS_INFO_STREAM("Current exposure range mode: " << exposureRangeModeToString(current_mode));
       });
     }
+    if (imu_max_frames_per_packet_ != -1) {
+      if (imu_max_frames_per_packet_ < 0 || imu_max_frames_per_packet_ > 9) {
+        ROS_WARN("Ignoring imu_max_frames_per_packet outside 0..9 (-1 keeps the device setting)");
+      } else if (device_->isPropertySupported(OB_PROP_IMU_MAX_FRAMES_PER_PACKET_INT,
+                                              OB_PERMISSION_WRITE)) {
+        TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_IMU_MAX_FRAMES_PER_PACKET_INT,
+                            imu_max_frames_per_packet_);
+      } else {
+        ROS_WARN("Device does not support imu_max_frames_per_packet, ignoring the setting");
+      }
+    }
     if (should_apply_launch_config("enable_accel_data_correction") &&
         device_->isPropertySupported(OB_PROP_SDK_ACCEL_FRAME_TRANSFORMED_BOOL,
                                      OB_PERMISSION_WRITE)) {

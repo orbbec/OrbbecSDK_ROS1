@@ -193,6 +193,7 @@
     <arg name="spatial_moderate_filter_magnitude" default="-1"/>
     <arg name="spatial_moderate_filter_radius" default="-1"/>
     <!-- IMU parameters -->
+    <arg name="imu_max_frames_per_packet" default="-1"/> <!-- -1: unchanged, 0: auto, 1-9: fixed (firmware >= 1.8.28) -->
     <arg name="enable_sync_output_accel_gyro" default="false"/>
     <arg name="enable_accel" default="false"/>
     <arg name="enable_accel_data_correction" default="true"/>
@@ -446,6 +447,7 @@
             <param name="spatial_moderate_filter_magnitude" value="$(arg spatial_moderate_filter_magnitude)"/>
             <param name="spatial_moderate_filter_radius" value="$(arg spatial_moderate_filter_radius)"/>
 
+            <param name="imu_max_frames_per_packet" type="int" value="$(arg imu_max_frames_per_packet)"/>
             <param name="enable_sync_output_accel_gyro" value="$(arg enable_sync_output_accel_gyro)"/>
             <param name="enable_accel" value="$(arg enable_accel)"/>
             <param name="enable_accel_data_correction" value="$(arg enable_accel_data_correction)"/>

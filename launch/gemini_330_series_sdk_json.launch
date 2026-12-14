@@ -52,6 +52,7 @@
     <arg name="ordered_pc" default="false"/>
 
     <!-- IMU parameters -->
+    <arg name="imu_max_frames_per_packet" default="-1"/> <!-- -1: unchanged, 0: auto, 1-9: fixed (firmware >= 1.8.28) -->
     <arg name="enable_sync_output_accel_gyro" default="false"/>
     <arg name="enable_accel_data_correction" default="true"/>
     <arg name="enable_gyro_data_correction" default="true"/>
@@ -107,6 +108,7 @@
 
             <param name="ordered_pc" value="$(arg ordered_pc)"/>
 
+            <param name="imu_max_frames_per_packet" type="int" value="$(arg imu_max_frames_per_packet)"/>
             <param name="enable_sync_output_accel_gyro" value="$(arg enable_sync_output_accel_gyro)"/>
             <param name="enable_accel_data_correction" value="$(arg enable_accel_data_correction)"/>
             <param name="enable_gyro_data_correction" value="$(arg enable_gyro_data_correction)"/>

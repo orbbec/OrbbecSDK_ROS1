@@ -925,6 +925,7 @@ class OBCameraNode {
   bool enable_accel_data_correction_ = true;
   bool enable_gyro_data_correction_ = true;
 
+  int imu_max_frames_per_packet_ = -1;
   bool enable_sync_output_accel_gyro_ = false;
   std::shared_ptr<ob::Pipeline> imuPipeline_ = nullptr;
   ros::Publisher imu_gyro_accel_publisher_;

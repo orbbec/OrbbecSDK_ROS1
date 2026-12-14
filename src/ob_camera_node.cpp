@@ -674,6 +674,7 @@ void OBCameraNode::getParameters() {
     enable_depth_filter_ = true;
   }
 
+  imu_max_frames_per_packet_ = nh_private_.param<int>("imu_max_frames_per_packet", -1);
   enable_sync_output_accel_gyro_ = nh_private_.param<bool>("enable_sync_output_accel_gyro", false);
   for (const auto& stream_index : HID_STREAMS) {
     std::string param_name = "enable_" + stream_name_[stream_index];
