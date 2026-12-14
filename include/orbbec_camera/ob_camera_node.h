@@ -773,6 +773,8 @@ class OBCameraNode {
   ros::ServiceServer switch_ir_data_source_channel_srv_;
   ros::ServiceServer get_lrm_measure_distance_srv_;
   ros::ServiceServer set_filter_srv_;
+  ros::ServiceServer get_user_id_srv_;
+  ros::ServiceServer set_user_id_srv_;
   ros::ServiceServer set_write_customerdata_srv_;
   ros::ServiceServer set_read_customerdata_srv_;
   ros::ServiceServer set_ptp_config_srv_;

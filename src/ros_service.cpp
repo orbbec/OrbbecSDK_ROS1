@@ -463,6 +463,41 @@ void OBCameraNode::setupCameraCtrlServices() {
         return true;
       });
 
+  if (isGemini435LePID(device_info_->pid())) {
+    get_user_id_srv_ = advertiseCameraService<GetStringRequest, GetStringResponse>(
+        "/" + camera_name_ + "/get_user_id",
+        [this](GetStringRequest&, GetStringResponse& response) {
+          try {
+            response.data = device_->readDeviceUserId();
+            response.success = true;
+          } catch (const ob::Error& e) {
+            response.message = formatObErrorWithStatus(e);
+          }
+          return true;
+        });
+    set_user_id_srv_ = advertiseCameraService<SetStringRequest, SetStringResponse>(
+        "/" + camera_name_ + "/set_user_id",
+        [this](SetStringRequest& request, SetStringResponse& response) {
+          const auto& id = request.data;
+          if (id.empty() || id.size() > 16 ||
+              !std::all_of(id.begin(), id.end(),
+                           [](unsigned char c) { return c >= 0x20 && c <= 0x7e; })) {
+            response.message = "User ID must contain 1 to 16 printable ASCII bytes";
+            return true;
+          }
+          try {
+            // The legacy customer data service and User ID share the same device storage.
+            device_->writeDeviceUserId(id);
+            response.success = device_->readDeviceUserId() == id;
+            if (!response.success) {
+              response.message = "User ID readback mismatch";
+            }
+          } catch (const ob::Error& e) {
+            response.message = formatObErrorWithStatus(e);
+          }
+          return true;
+        });
+  }
   set_write_customerdata_srv_ = advertiseCameraService<SetStringRequest, SetStringResponse>(
       "/" + camera_name_ + "/" + "set_write_customer_data",
       [this](SetStringRequest& request, SetStringResponse& response) {
