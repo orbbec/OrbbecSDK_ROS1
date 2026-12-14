@@ -1748,7 +1748,7 @@ bool OBCameraNode::toggleSensorCallback(std_srvs::SetBoolRequest& request,
   bool current_state = enable_stream_[stream_index];
   bool target_state = request.data;
 
-  if (target_state == current_state) {
+  if (target_state == current_state && (!target_state || !enable_pipeline_ || pipeline_started_)) {
     msg = stream_name_[stream_index] + (target_state ? " Already ON" : " Already OFF");
     ROS_INFO_STREAM(msg);
     response.success = true;
@@ -1765,23 +1765,76 @@ bool OBCameraNode::toggleSensorCallback(std_srvs::SetBoolRequest& request,
 bool OBCameraNode::toggleSensor(const stream_index_pair& stream_index, bool enabled,
                                 std::string& msg) {
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+  const bool was_running = pipeline_started_;
+  const bool was_enabled = enable_stream_.at(stream_index);
+  auto requested = enable_stream_;
+  requested[stream_index] = enabled;
+  const bool any_video = std::any_of(IMAGE_STREAMS.begin(), IMAGE_STREAMS.end(),
+                                     [&](const auto& index) { return requested.at(index); });
+  bool transition_started = false;
   try {
-    auto requested = enable_stream_;
-    requested[stream_index] = enabled;
     validateFrameAggregation(requested);
-    stopStreams();
-    stopColorFrameThreads();
-    clearColorFrameQueues();
-    enable_stream_[stream_index] = enabled;
-    startStreams();
-
+    if (enabled && !stream_profile_.at(stream_index)) {
+      throw StreamConfigurationError("Missing stream profile for " + stream_name_.at(stream_index));
+    }
+    if (enable_pipeline_ && was_running && any_video && !interleave_frame_enable_) {
+      auto next = buildPipelineConfig(requested, false);
+      const bool changes_geometry =
+          depth_registration_ && (stream_index == COLOR || stream_index == DEPTH);
+      transition_started = true;
+      // Let unrelated streams publish during the SDK call unless alignment changes frame geometry.
+      if (!changes_geometry) {
+        pipeline_->switchConfig(next);
+      }
+      std::unique_lock<std::shared_mutex> frames_lock(stream_toggle_mutex_);
+      stopColorFrameThreads();
+      clearColorFrameQueues();
+      if (changes_geometry) {
+        pipeline_->switchConfig(next);
+      }
+      enable_stream_[stream_index] = enabled;
+      pipeline_config_ = next;
+      startColorFrameThreads();
+    } else {
+      // Keep the existing standalone sensor and interleave startup sequences.
+      transition_started = true;
+      stopStreams();
+      stopColorFrameThreads();
+      clearColorFrameQueues();
+      enable_stream_[stream_index] = enabled;
+      if (any_video) {
+        startStreams();
+      }
+    }
     msg = "Toggling sensor " + stream_name_[stream_index] + (enabled ? " on" : " off");
     return true;
+  } catch (const ob::Error& e) {
+    msg = formatObErrorWithStatus(e);
   } catch (const std::exception& e) {
-    msg = "Failed to toggle " + stream_name_[stream_index] + ": " + e.what();
-    ROS_ERROR_STREAM(msg);
-    return false;
+    msg = e.what();
   }
+  if (transition_started) {
+    // A failed switch can leave some sensors running with the requested configuration.
+    try {
+      if (enable_pipeline_) {
+        TRY_EXECUTE_BLOCK(pipeline_->stop());
+        pipeline_started_ = false;
+      } else {
+        stopStreams();
+      }
+      stopColorFrameThreads();
+      clearColorFrameQueues();
+      enable_stream_[stream_index] = was_enabled;
+      if (was_running || !enable_pipeline_) {
+        startStreams();
+      }
+    } catch (const std::exception& e) {
+      msg += std::string(". Failed to restore streams: ") + e.what();
+    }
+  }
+  msg = "Failed to toggle " + stream_name_[stream_index] + ": " + msg;
+  ROS_ERROR_STREAM(msg);
+  return false;
 }
 
 bool OBCameraNode::setStreamProfileCallback(SetStreamProfileRequest& request,
@@ -1853,7 +1906,7 @@ bool OBCameraNode::getCameraParamsCallback(orbbec_camera::GetCameraParamsRequest
   try {
     OBCameraParam camera_param{};
     auto default_param = getCameraParam();
-    if (depth_registration_ && pipeline_started_ && pipeline_ != nullptr) {
+    if (isDepthRegistrationActive() && pipeline_started_ && pipeline_ != nullptr) {
       camera_param = pipeline_->getCameraParam();
     } else if (default_param) {
       camera_param = *default_param;

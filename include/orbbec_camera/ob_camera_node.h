@@ -46,6 +46,7 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <shared_mutex>
 #include <map>
 #include <set>
 #include <camera_info_manager/camera_info_manager.h>
@@ -323,6 +324,7 @@ class OBCameraNode {
 
   void clearColorFrameQueues();
 
+  void startColorFrameThreads();
   void stopColorFrameThreads();
 
   void setupImageBuffers();
@@ -338,7 +340,9 @@ class OBCameraNode {
 
   void setupTopics();
 
-  void setupPipelineConfig();
+  std::shared_ptr<ob::Config> buildPipelineConfig(const std::map<stream_index_pair, bool> &enabled,
+                                                  bool configure_align_filter);
+  bool isDepthRegistrationActive() const;
   void validateFrameAggregation(const std::map<stream_index_pair, bool> &enabled) const;
 
   void setupPublishers();
@@ -803,6 +807,7 @@ class OBCameraNode {
   bool depth_registration_ = false;
   bool enable_frame_sync_ = false;
   std::recursive_mutex device_lock_;
+  std::shared_mutex stream_toggle_mutex_;
   std::mutex depth_filter_mutex_;
   std::shared_ptr<camera_info_manager::CameraInfoManager> color_camera_info_manager_ = nullptr;
   std::shared_ptr<camera_info_manager::CameraInfoManager> ir_camera_info_manager_ = nullptr;
