@@ -15,11 +15,26 @@
  *******************************************************************************/
 #include "orbbec_camera/ob_camera_node.h"
 #include <algorithm>
+#include <boost/locale/encoding_utf.hpp>
 #include <cctype>
 
 namespace orbbec_camera {
 
 namespace {
+
+// The legacy SDK read API copies the complete record and only reports its size afterwards.
+constexpr size_t kMaxCustomerDataSize = 65532;
+
+std::string readCustomerData(const std::shared_ptr<ob::Device>& device) {
+  std::string data(kMaxCustomerDataSize, '\0');
+  uint32_t size = 0;
+  device->readCustomerData(data.data(), &size);
+  if (size > data.size()) {
+    throw std::runtime_error("Invalid customer data length");
+  }
+  data.resize(size);
+  return data;
+}
 
 bool isGemini330SeriesForDisparity(uint32_t pid) {
   return pid == GEMINI_335_PID || pid == GEMINI_336_PID || pid == GEMINI_330_PID ||
@@ -502,13 +517,13 @@ void OBCameraNode::setupCameraCtrlServices() {
       "/" + camera_name_ + "/" + "set_write_customer_data",
       [this](SetStringRequest& request, SetStringResponse& response) {
         response.success = this->setWriteCustomerData(request, response);
-        return response.success;
+        return true;
       });
   set_read_customerdata_srv_ = advertiseCameraService<GetStringRequest, GetStringResponse>(
       "/" + camera_name_ + "/" + "set_read_customer_data",
       [this](GetStringRequest& request, GetStringResponse& response) {
         response.success = this->setReadCustomerData(request, response);
-        return response.success;
+        return true;
       });
   if (isPropertyReadable(device_, OB_PROP_LASER_CONTROL_INT) ||
       isPropertyReadable(device_, OB_PROP_LASER_BOOL)) {
@@ -2050,45 +2065,44 @@ bool OBCameraNode::switchIRDataSourceChannelCallback(SetStringRequest& request,
 }
 
 bool OBCameraNode::setWriteCustomerData(SetStringRequest& request, SetStringResponse& response) {
-  if (request.data.empty()) {
-    response.success = false;
-    response.message = "set write customer data is empty";
+  if (request.data.empty() || request.data.size() > kMaxCustomerDataSize) {
+    response.message = "Customer data must contain 1 to 65532 bytes";
     return false;
   }
   try {
-    device_->writeCustomerData(request.data.c_str(), request.data.size());
+    device_->writeCustomerData(request.data.data(), static_cast<uint32_t>(request.data.size()));
+    if (readCustomerData(device_) != request.data) {
+      response.message = "Customer data readback mismatch";
+      return false;
+    }
     response.message = "set write customer data is " + request.data;
-    response.success = true;
     return true;
   } catch (const ob::Error& e) {
-    std::stringstream ss;
-    ss << "Failed to set write customer data: " << orbbec_camera::formatObErrorWithStatus(e);
-    ROS_ERROR_STREAM(
-        "Failed to set write customer data: " << orbbec_camera::formatObErrorWithStatus(e));
-    response.message = ss.str();
-    return false;
+    response.message = "Failed to write or verify customer data: " + formatObErrorWithStatus(e);
+  } catch (const std::exception& e) {
+    response.message = e.what();
   }
+  ROS_ERROR_STREAM(response.message);
   return false;
 }
 
 bool OBCameraNode::setReadCustomerData(GetStringRequest& request, GetStringResponse& response) {
   (void)request;
   try {
-    std::vector<uint8_t> customer_date;
-    customer_date.resize(40960);
-    uint32_t customer_date_len = 0;
-    device_->readCustomerData(customer_date.data(), &customer_date_len);
-    std::string customer_date_str(customer_date.begin(), customer_date.end());
-    response.message = "read customer data is " + customer_date_str;
-    response.success = true;
+    // Erased storage can contain 0xff bytes that ROS Python string clients cannot decode.
+    response.data =
+        boost::locale::conv::utf_to_utf<char>(readCustomerData(device_), boost::locale::conv::stop);
+    response.message = "read customer data is " + response.data;
     return true;
-  } catch (const ob::Error& e) {
-    std::stringstream ss;
-    ss << "Failed to read customer data: " << orbbec_camera::formatObErrorWithStatus(e);
-    ROS_ERROR_STREAM("Failed to read customer data: " << orbbec_camera::formatObErrorWithStatus(e));
-    response.message = ss.str();
+  } catch (const boost::locale::conv::conversion_error&) {
+    response.message = "Customer data is not valid UTF-8 text";
     return false;
+  } catch (const ob::Error& e) {
+    response.message = "Failed to read customer data: " + formatObErrorWithStatus(e);
+  } catch (const std::exception& e) {
+    response.message = e.what();
   }
+  ROS_ERROR_STREAM(response.message);
   return false;
 }
 bool OBCameraNode::getLaserStatusCallback(GetBoolRequest& request, GetBoolResponse& response) {
