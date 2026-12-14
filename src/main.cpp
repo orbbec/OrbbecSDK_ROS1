@@ -16,6 +16,7 @@
 #include "ros/ros.h"
 #include "orbbec_camera/ob_camera_node_driver.h"
 #include <malloc.h>
+#include <stdexcept>
 
 int main(int argc, char** argv) {
   mallopt(M_TRIM_THRESHOLD, 1024 * 1024 * 10);
@@ -23,8 +24,13 @@ int main(int argc, char** argv) {
   ros::init(argc, argv, "orbbec_camera");
   ros::NodeHandle nh;
   ros::NodeHandle nh_private("~");
-  orbbec_camera::OBCameraNodeDriver ob_camera_node_factory(nh, nh_private);
-  ros::spin();
-  ros::shutdown();
+  try {
+    orbbec_camera::OBCameraNodeDriver ob_camera_node_factory(nh, nh_private);
+    ros::spin();
+    ros::shutdown();
+  } catch (const std::invalid_argument& e) {
+    ROS_FATAL_STREAM("Invalid camera parameter: " << e.what());
+    return 1;
+  }
   return 0;
 }
