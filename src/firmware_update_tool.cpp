@@ -736,6 +736,7 @@ int main(int argc, char **argv) {
   }
 
   ros::init(argc, argv, "firmware_update_tool", ros::init_options::NoRosout);
+  ros::Time::init();  // Throttled reconnect warnings need a clock without a NodeHandle.
 
   try {
     const auto sdk_log_path =
