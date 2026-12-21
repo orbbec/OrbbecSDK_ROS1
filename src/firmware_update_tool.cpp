@@ -551,6 +551,10 @@ std::shared_ptr<ob::Device> waitForReconnectUntil(
         last_error = "device serial number mismatch";
       } else {
         if (is_gmsl) {
+          const auto firmware_version = info->getFirmwareVersion();
+          if (!firmware_version || firmware_version[0] == '\0') {
+            throw std::runtime_error("GMSL firmware version is not ready");
+          }
           // DeviceInfo can be cached. Require a complete response from the device.
           OBDeviceTemperature temperature{};
           uint32_t size = sizeof(temperature);
