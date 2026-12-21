@@ -2126,14 +2126,10 @@ bool OBCameraNode::setWriteCustomerData(SetStringRequest& request, SetStringResp
   }
   try {
     device_->writeCustomerData(request.data.data(), static_cast<uint32_t>(request.data.size()));
-    if (readCustomerData(device_) != request.data) {
-      response.message = "Customer data readback mismatch";
-      return false;
-    }
     response.message = "set write customer data is " + request.data;
     return true;
   } catch (const ob::Error& e) {
-    response.message = "Failed to write or verify customer data: " + formatObErrorWithStatus(e);
+    response.message = "Failed to write customer data: " + formatObErrorWithStatus(e);
   } catch (const std::exception& e) {
     response.message = e.what();
   }
