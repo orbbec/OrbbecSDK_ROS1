@@ -3,6 +3,7 @@
     <arg name="3d_sensor" default="femto_mega"/>
     <arg name="camera1_prefix" default="01"/>
     <arg name="camera2_prefix" default="02"/>
+    <arg name="enumerate_net_device" default="true"/>
     <arg name="camera1_ip" default="192.168.1.10"/>
     <arg name="camera2_ip" default="192.168.1.11"/>
     <arg name="camera1_port" default="8090"/>
@@ -14,7 +15,7 @@
         <arg name="camera_name" value="$(arg camera_name)_$(arg camera1_prefix)"/>
         <arg name="ip_address" value="$(arg camera1_ip)"/>
         <arg name="port" value="$(arg camera1_port)"/>
-        <arg name="enumerate_net_device" value="true"/>
+        <arg name="enumerate_net_device" value="$(arg enumerate_net_device)"/>
         <arg name="enable_image_transport_plugins" value="$(arg enable_image_transport_plugins)"/>
     </include>
 
@@ -22,7 +23,7 @@
         <arg name="camera_name" value="$(arg camera_name)_$(arg camera2_prefix)"/>
         <arg name="ip_address" value="$(arg camera2_ip)"/>
         <arg name="port" value="$(arg camera2_port)"/>
-        <arg name="enumerate_net_device" value="true"/>
+        <arg name="enumerate_net_device" value="$(arg enumerate_net_device)"/>
         <arg name="enable_image_transport_plugins" value="$(arg enable_image_transport_plugins)"/>
     </include>
 </launch>

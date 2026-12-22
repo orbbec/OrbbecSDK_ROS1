@@ -1,6 +1,6 @@
 # Net_camera
 
-> This section describes how to use Net camera in OrbbecSDK_ROS.Currently, only Femto_Mega and Gemini 335Le devices are supported, and other Net devices will be supported in the near future.
+> This section describes how to use Femto Mega, Gemini 435Le and Gemini 335Le network cameras in OrbbecSDK_ROS.
 
 ## Femto Mega
 
@@ -36,11 +36,13 @@ roslaunch orbbec_camera femto_mega.launch enumerate_net_device:=false ip_address
 
 ## Gemini 335Le
 
-Network device settings: `enumerate_net_device` must be set to true, set `ip_address` to the IP address of the device, and set `port` to the default value of 8090.
+By default, the driver enumerates network devices. If you also specify an IP address, the driver selects the device with that IP address from the list.
 
-* `enumerate_net_device` : Enable automatically enumerate network devices.
-* `ip_address` : Setting net device's IP address.
-* `port` : Setting net device's port.Usually, you can set it to 8090.
+To connect directly by IP address, set `enumerate_net_device` to `false` and specify both `ip_address` and `port`.
+
+* `enumerate_net_device` : Enable automatic network device enumeration. The default is `true`.
+* `ip_address` : Set the IP address of the device.
+* `port` : Set the port of the device, usually `8090`.
 
 ## Single Net camera
 
@@ -60,6 +62,14 @@ Note:`ip_address` needs to be changed to the IP address of the device, here it i
 roslaunch orbbec_camera gemini_330_series.launch enumerate_net_device:=true ip_address:=192.168.1.10 port:=8090
 ```
 
+### Connect directly by IP address:
+
+Replace `192.168.1.37` with the IP address of your camera.
+
+```bash
+roslaunch orbbec_camera gemini_330_series.launch enumerate_net_device:=false ip_address:=192.168.1.37 port:=8090
+```
+
 ## Multi Net camera
 
 For [multi_net_camera.launch](./multi_net_camera.launch) as an example:
@@ -67,3 +77,5 @@ For [multi_net_camera.launch](./multi_net_camera.launch) as an example:
 ```bash
 roslaunch orbbec_camera multi_net_camera.launch
 ```
+
+The `enumerate_net_device` setting applies to both cameras and defaults to `true`.
