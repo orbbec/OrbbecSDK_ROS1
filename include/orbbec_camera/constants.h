@@ -23,8 +23,8 @@
 #define THREAD_NUM 4
 
 #define OB_ROS_MAJOR_VERSION 2
-#define OB_ROS_MINOR_VERSION 10
-#define OB_ROS_PATCH_VERSION 6
+#define OB_ROS_MINOR_VERSION 11
+#define OB_ROS_PATCH_VERSION 2
 
 #ifndef STRINGIFY
 #define STRINGIFY(arg) #arg
