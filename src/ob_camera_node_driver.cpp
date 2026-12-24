@@ -28,6 +28,7 @@
 #include <malloc.h>
 #include <cerrno>
 #include <sstream>
+#include <stdexcept>
 #include <sys/utsname.h>
 
 namespace orbbec_camera {
@@ -239,6 +240,21 @@ void OBCameraNodeDriver::init() {
     return;
   }
 
+  enumerate_net_device_ = nh_private_.param<bool>("enumerate_net_device", false);
+  ip_address_ = nh_private_.param<std::string>("ip_address", "");
+  port_ = nh_private_.param<int>("port", 0);
+  if (port_ < 0 || port_ > 65535 || ip_address_.empty() != (port_ == 0)) {
+    throw std::invalid_argument(
+        "Set ip_address and port (1-65535) together, or leave ip_address empty and port at 0");
+  }
+  const bool use_explicit_net_device = !enumerate_net_device_ && !ip_address_.empty();
+  if (enumerate_net_device_ && !ip_address_.empty()) {
+    ROS_WARN_STREAM(
+        "Selecting " << ip_address_
+                     << " through network enumeration. Set "
+                        "enumerate_net_device:=false for direct IP/port connection across VLANs");
+  }
+
   ctx_ = std::make_shared<ob::Context>(config_path_.c_str());
   timestamp_clock_type_str_ = nh_private_.param<std::string>("timestamp_clock_type", "");
   if (!timestamp_clock_type_str_.empty()) {
@@ -288,12 +304,8 @@ void OBCameraNodeDriver::init() {
   usb_port_ = nh_private_.param<std::string>("usb_port", "");
   connection_delay_ = nh_private_.param<int>("connection_delay", 100);
   device_num_ = static_cast<int>(nh_private_.param<int>("device_num", 1));
-  enumerate_net_device_ = nh_private_.param<bool>("enumerate_net_device", false);
-  ip_address_ = nh_private_.param<std::string>("ip_address", "");
-  port_ = nh_private_.param<int>("port", 0);
   enable_hardware_reset_ = nh_private_.param<bool>("enable_hardware_reset", false);
   uvc_backend_ = nh_private_.param<std::string>("uvc_backend", "libuvc");
-  const bool use_explicit_net_device = !ip_address_.empty() && port_ != 0;
   device_access_mode_ =
       stringToAccessMode(nh_private_.param<std::string>("device_access_mode", "default"));
   ROS_INFO_STREAM("Device access mode: " << accessModeToString(device_access_mode_) << "("
@@ -362,6 +374,8 @@ std::shared_ptr<ob::Device> OBCameraNodeDriver::selectDevice(
   } else if (!usb_port_.empty()) {
     ROS_INFO_STREAM("Connecting to device with usb port: " << usb_port_);
     device = selectDeviceByUSBPort(list, usb_port_);
+  } else if (!gmsl_serial_number_.empty()) {
+    device = selectDeviceBySerialNumber(list, gmsl_serial_number_);
   } else if (device_num_ == 1) {
     ROS_INFO_STREAM("Connecting to the default device");
     return list->getDevice(0, device_access_mode_);
@@ -535,6 +549,14 @@ void OBCameraNodeDriver::initializeDevice(const std::shared_ptr<ob::Device> &dev
     ROS_WARN("device_ is not null, reset device_");
     device_.reset();
   }
+  const auto info = device->getDeviceInfo();
+  if (!playback_device_) {
+    const auto connection = info->getConnectionType();
+    const bool is_gmsl = connection && std::string(connection) == "GMSL2";
+    const auto serial = is_gmsl ? info->getSerialNumber() : nullptr;
+    gmsl_serial_number_ = serial ? serial : "";
+    reconnect_gmsl_ = is_gmsl;
+  }
   if (enable_hardware_reset_ && !hardware_reset_done_) {
     ROS_INFO("initializeDevice call reboot device use hardware reset");
     device->reboot();
@@ -544,7 +566,7 @@ void OBCameraNodeDriver::initializeDevice(const std::shared_ptr<ob::Device> &dev
     return;
   }
   device_ = device;
-  device_info_ = device_->getDeviceInfo();
+  device_info_ = info;
   device_uid_ = device_info_->uid();
   CHECK_NOTNULL(device_.get());
   const bool should_delay_stream_start = delay_stream_start_after_reconnect_.exchange(false) &&
@@ -748,20 +770,24 @@ void OBCameraNodeDriver::connectNetDevice(const std::string &ip_address, int por
   if (stream_configuration_error_.load()) {
     return;
   }
-  if (ip_address.empty() || port == 0) {
+  if (ip_address.empty() || port <= 0 || port > 65535) {
     ROS_ERROR_STREAM("Invalid ip address or port");
     return;
   }
   ROS_INFO_STREAM("Connecting to net device " << ip_address << ":" << port);
-  auto device = ctx_->createNetDevice(ip_address.c_str(), port, device_access_mode_);
-  if (device == nullptr) {
-    ROS_ERROR_STREAM("Failed to create net device");
-    return;
-  }
   try {
+    auto device = ctx_->createNetDevice(ip_address.c_str(), port, device_access_mode_);
+    if (device == nullptr) {
+      ROS_ERROR_STREAM("Failed to create net device");
+      return;
+    }
     initializeDevice(device);
   } catch (const StreamConfigurationError &) {
     device_connected_ = false;
+  } catch (const ob::Error &e) {
+    ROS_ERROR_STREAM_THROTTLE(5.0, "Network connection failed: " << formatObErrorWithStatus(e));
+  } catch (const std::exception &e) {
+    ROS_ERROR_STREAM_THROTTLE(5.0, "Network connection failed: " << e.what());
   }
 }
 
@@ -772,6 +798,20 @@ void OBCameraNodeDriver::checkConnectionTimer() {
 
   if (!device_connected_) {
     ROS_DEBUG_STREAM("wait for device " << serial_number_ << " to be connected");
+    // GMSL does not always deliver hotplug events. Reuse the existing one-second wall timer.
+    if (reconnect_gmsl_ && !reset_device_ && !stream_configuration_error_) {
+      try {
+        ctx_->refreshDevices();
+        auto list = ctx_->queryDeviceList();
+        if (list->getCount() != 0) {
+          deviceConnectCallback(list);
+        }
+      } catch (const ob::Error &e) {
+        ROS_WARN_STREAM_THROTTLE(5.0, "GMSL refresh failed: " << formatObErrorWithStatus(e));
+      } catch (const std::exception &e) {
+        ROS_WARN_STREAM_THROTTLE(5.0, "GMSL refresh failed: " << e.what());
+      }
+    }
   } else if (!ob_camera_node_ && !ob_lidar_node_) {
     device_connected_ = false;
   }
@@ -825,6 +865,9 @@ void OBCameraNodeDriver::queryDevice() {
     if (!enumerate_net_device_ && !ip_address_.empty() && port_ != 0) {
       ROS_INFO_STREAM("queryDevice: connect to net device " << ip_address_ << ":" << port_);
       connectNetDevice(ip_address_, port_);
+      if (!device_connected_ && !stream_configuration_error_) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+      }
     } else {
       auto list = ctx_->queryDeviceList();
       CHECK_NOTNULL(list.get());
@@ -833,7 +876,7 @@ void OBCameraNodeDriver::queryDevice() {
         return;
       }
       deviceConnectCallback(list);
-      if (hardware_reset_done_) {
+      if (hardware_reset_done_ || reconnect_gmsl_) {
         break;
       }
     }
@@ -989,6 +1032,10 @@ bool OBCameraNodeDriver::rebootDeviceServiceCallback(std_srvs::EmptyRequest &req
         ob_camera_node_->rebootDevice();
       } else if (ob_lidar_node_) {
         ob_lidar_node_->rebootDevice();
+      }
+      if (reconnect_gmsl_) {
+        reset_device_ = true;
+        reset_device_cv_.notify_all();
       }
     }
 

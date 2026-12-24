@@ -15,11 +15,26 @@
  *******************************************************************************/
 #include "orbbec_camera/ob_camera_node.h"
 #include <algorithm>
+#include <boost/locale/encoding_utf.hpp>
 #include <cctype>
 
 namespace orbbec_camera {
 
 namespace {
+
+// The legacy SDK read API copies the complete record and only reports its size afterwards.
+constexpr size_t kMaxCustomerDataSize = 65532;
+
+std::string readCustomerData(const std::shared_ptr<ob::Device>& device) {
+  std::string data(kMaxCustomerDataSize, '\0');
+  uint32_t size = 0;
+  device->readCustomerData(data.data(), &size);
+  if (size > data.size()) {
+    throw std::runtime_error("Invalid customer data length");
+  }
+  data.resize(size);
+  return data;
+}
 
 bool isGemini330SeriesForDisparity(uint32_t pid) {
   return pid == GEMINI_335_PID || pid == GEMINI_336_PID || pid == GEMINI_330_PID ||
@@ -199,8 +214,7 @@ void OBCameraNode::setupCameraCtrlServices() {
         advertiseCameraService<std_srvs::SetBoolRequest, std_srvs::SetBoolResponse>(
             service_name, [this, stream_index](std_srvs::SetBoolRequest& request,
                                                std_srvs::SetBoolResponse& response) {
-              response.success = this->toggleSensorCallback(request, response, stream_index);
-              return response.success;
+              return this->toggleSensorCallback(request, response, stream_index);
             });
     service_name = "/" + camera_name_ + "/" + "get_" + stream_name + "_camera_info";
     get_camera_info_srv_[stream_index] =
@@ -463,17 +477,52 @@ void OBCameraNode::setupCameraCtrlServices() {
         return true;
       });
 
+  if (isGemini435LePID(device_info_->pid())) {
+    get_user_id_srv_ = advertiseCameraService<GetStringRequest, GetStringResponse>(
+        "/" + camera_name_ + "/get_user_id",
+        [this](GetStringRequest&, GetStringResponse& response) {
+          try {
+            response.data = device_->readDeviceUserId();
+            response.success = true;
+          } catch (const ob::Error& e) {
+            response.message = formatObErrorWithStatus(e);
+          }
+          return true;
+        });
+    set_user_id_srv_ = advertiseCameraService<SetStringRequest, SetStringResponse>(
+        "/" + camera_name_ + "/set_user_id",
+        [this](SetStringRequest& request, SetStringResponse& response) {
+          const auto& id = request.data;
+          if (id.empty() || id.size() > 16 ||
+              !std::all_of(id.begin(), id.end(),
+                           [](unsigned char c) { return c >= 0x20 && c <= 0x7e; })) {
+            response.message = "User ID must contain 1 to 16 printable ASCII bytes";
+            return true;
+          }
+          try {
+            // The legacy customer data service and User ID share the same device storage.
+            device_->writeDeviceUserId(id);
+            response.success = device_->readDeviceUserId() == id;
+            if (!response.success) {
+              response.message = "User ID readback mismatch";
+            }
+          } catch (const ob::Error& e) {
+            response.message = formatObErrorWithStatus(e);
+          }
+          return true;
+        });
+  }
   set_write_customerdata_srv_ = advertiseCameraService<SetStringRequest, SetStringResponse>(
       "/" + camera_name_ + "/" + "set_write_customer_data",
       [this](SetStringRequest& request, SetStringResponse& response) {
         response.success = this->setWriteCustomerData(request, response);
-        return response.success;
+        return true;
       });
   set_read_customerdata_srv_ = advertiseCameraService<GetStringRequest, GetStringResponse>(
       "/" + camera_name_ + "/" + "set_read_customer_data",
       [this](GetStringRequest& request, GetStringResponse& response) {
         response.success = this->setReadCustomerData(request, response);
-        return response.success;
+        return true;
       });
   if (isPropertyReadable(device_, OB_PROP_LASER_CONTROL_INT) ||
       isPropertyReadable(device_, OB_PROP_LASER_BOOL)) {
@@ -1699,7 +1748,7 @@ bool OBCameraNode::toggleSensorCallback(std_srvs::SetBoolRequest& request,
   bool current_state = enable_stream_[stream_index];
   bool target_state = request.data;
 
-  if (target_state == current_state) {
+  if (target_state == current_state && (!target_state || !enable_pipeline_ || pipeline_started_)) {
     msg = stream_name_[stream_index] + (target_state ? " Already ON" : " Already OFF");
     ROS_INFO_STREAM(msg);
     response.success = true;
@@ -1716,20 +1765,76 @@ bool OBCameraNode::toggleSensorCallback(std_srvs::SetBoolRequest& request,
 bool OBCameraNode::toggleSensor(const stream_index_pair& stream_index, bool enabled,
                                 std::string& msg) {
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+  const bool was_running = pipeline_started_;
+  const bool was_enabled = enable_stream_.at(stream_index);
+  auto requested = enable_stream_;
+  requested[stream_index] = enabled;
+  const bool any_video = std::any_of(IMAGE_STREAMS.begin(), IMAGE_STREAMS.end(),
+                                     [&](const auto& index) { return requested.at(index); });
+  bool transition_started = false;
   try {
-    stopStreams();
-    stopColorFrameThreads();
-    clearColorFrameQueues();
-    enable_stream_[stream_index] = enabled;
-    startStreams();
-
+    validateFrameAggregation(requested);
+    if (enabled && !stream_profile_.at(stream_index)) {
+      throw StreamConfigurationError("Missing stream profile for " + stream_name_.at(stream_index));
+    }
+    if (enable_pipeline_ && was_running && any_video && !interleave_frame_enable_) {
+      auto next = buildPipelineConfig(requested, false);
+      const bool changes_geometry =
+          depth_registration_ && (stream_index == COLOR || stream_index == DEPTH);
+      transition_started = true;
+      // Let unrelated streams publish during the SDK call unless alignment changes frame geometry.
+      if (!changes_geometry) {
+        pipeline_->switchConfig(next);
+      }
+      std::unique_lock<std::shared_mutex> frames_lock(stream_toggle_mutex_);
+      stopColorFrameThreads();
+      clearColorFrameQueues();
+      if (changes_geometry) {
+        pipeline_->switchConfig(next);
+      }
+      enable_stream_[stream_index] = enabled;
+      pipeline_config_ = next;
+      startColorFrameThreads();
+    } else {
+      // Keep the existing standalone sensor and interleave startup sequences.
+      transition_started = true;
+      stopStreams();
+      stopColorFrameThreads();
+      clearColorFrameQueues();
+      enable_stream_[stream_index] = enabled;
+      if (any_video) {
+        startStreams();
+      }
+    }
     msg = "Toggling sensor " + stream_name_[stream_index] + (enabled ? " on" : " off");
     return true;
+  } catch (const ob::Error& e) {
+    msg = formatObErrorWithStatus(e);
   } catch (const std::exception& e) {
-    msg = "Failed to toggle " + stream_name_[stream_index] + ": " + e.what();
-    ROS_ERROR_STREAM(msg);
-    return false;
+    msg = e.what();
   }
+  if (transition_started) {
+    // A failed switch can leave some sensors running with the requested configuration.
+    try {
+      if (enable_pipeline_) {
+        TRY_EXECUTE_BLOCK(pipeline_->stop());
+        pipeline_started_ = false;
+      } else {
+        stopStreams();
+      }
+      stopColorFrameThreads();
+      clearColorFrameQueues();
+      enable_stream_[stream_index] = was_enabled;
+      if (was_running || !enable_pipeline_) {
+        startStreams();
+      }
+    } catch (const std::exception& e) {
+      msg += std::string(". Failed to restore streams: ") + e.what();
+    }
+  }
+  msg = "Failed to toggle " + stream_name_[stream_index] + ": " + msg;
+  ROS_ERROR_STREAM(msg);
+  return false;
 }
 
 bool OBCameraNode::setStreamProfileCallback(SetStreamProfileRequest& request,
@@ -1801,7 +1906,7 @@ bool OBCameraNode::getCameraParamsCallback(orbbec_camera::GetCameraParamsRequest
   try {
     OBCameraParam camera_param{};
     auto default_param = getCameraParam();
-    if (depth_registration_ && pipeline_started_ && pipeline_ != nullptr) {
+    if (isDepthRegistrationActive() && pipeline_started_ && pipeline_ != nullptr) {
       camera_param = pipeline_->getCameraParam();
     } else if (default_param) {
       camera_param = *default_param;
@@ -2015,45 +2120,40 @@ bool OBCameraNode::switchIRDataSourceChannelCallback(SetStringRequest& request,
 }
 
 bool OBCameraNode::setWriteCustomerData(SetStringRequest& request, SetStringResponse& response) {
-  if (request.data.empty()) {
-    response.success = false;
-    response.message = "set write customer data is empty";
+  if (request.data.empty() || request.data.size() > kMaxCustomerDataSize) {
+    response.message = "Customer data must contain 1 to 65532 bytes";
     return false;
   }
   try {
-    device_->writeCustomerData(request.data.c_str(), request.data.size());
+    device_->writeCustomerData(request.data.data(), static_cast<uint32_t>(request.data.size()));
     response.message = "set write customer data is " + request.data;
-    response.success = true;
     return true;
   } catch (const ob::Error& e) {
-    std::stringstream ss;
-    ss << "Failed to set write customer data: " << orbbec_camera::formatObErrorWithStatus(e);
-    ROS_ERROR_STREAM(
-        "Failed to set write customer data: " << orbbec_camera::formatObErrorWithStatus(e));
-    response.message = ss.str();
-    return false;
+    response.message = "Failed to write customer data: " + formatObErrorWithStatus(e);
+  } catch (const std::exception& e) {
+    response.message = e.what();
   }
+  ROS_ERROR_STREAM(response.message);
   return false;
 }
 
 bool OBCameraNode::setReadCustomerData(GetStringRequest& request, GetStringResponse& response) {
   (void)request;
   try {
-    std::vector<uint8_t> customer_date;
-    customer_date.resize(40960);
-    uint32_t customer_date_len = 0;
-    device_->readCustomerData(customer_date.data(), &customer_date_len);
-    std::string customer_date_str(customer_date.begin(), customer_date.end());
-    response.message = "read customer data is " + customer_date_str;
-    response.success = true;
+    // Erased storage can contain 0xff bytes that ROS Python string clients cannot decode.
+    response.data =
+        boost::locale::conv::utf_to_utf<char>(readCustomerData(device_), boost::locale::conv::stop);
+    response.message = "read customer data is " + response.data;
     return true;
-  } catch (const ob::Error& e) {
-    std::stringstream ss;
-    ss << "Failed to read customer data: " << orbbec_camera::formatObErrorWithStatus(e);
-    ROS_ERROR_STREAM("Failed to read customer data: " << orbbec_camera::formatObErrorWithStatus(e));
-    response.message = ss.str();
+  } catch (const boost::locale::conv::conversion_error&) {
+    response.message = "Customer data is not valid UTF-8 text";
     return false;
+  } catch (const ob::Error& e) {
+    response.message = "Failed to read customer data: " + formatObErrorWithStatus(e);
+  } catch (const std::exception& e) {
+    response.message = e.what();
   }
+  ROS_ERROR_STREAM(response.message);
   return false;
 }
 bool OBCameraNode::getLaserStatusCallback(GetBoolRequest& request, GetBoolResponse& response) {
@@ -2334,6 +2434,10 @@ bool OBCameraNode::setImageRegistrationModeCallback(SetStringRequest& request,
     return false;
   }
 
+  if (frame_aggregate_mode_ == "depth_ir_pair" && (mode == "SW_D2C" || mode == "SW_C2D")) {
+    response.message = "Software alignment requires color and depth in the same frame set";
+    return false;
+  }
   const bool old_depth_registration = depth_registration_;
   const std::string old_align_mode = align_mode_;
   const OBStreamType old_align_target_stream = align_target_stream_;

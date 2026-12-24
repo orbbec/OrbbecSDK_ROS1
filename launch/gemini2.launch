@@ -10,6 +10,7 @@
     <arg name="publish_tf" default="true"/>
     <arg name="tf_publish_rate" default="0.0"/>
     <arg name="enable_frame_sync" default="true"/>
+    <arg name="frame_aggregate_mode" default="ANY"/> <!-- full_frame, color_frame, ANY, disable, depth_ir_pair, color_depth_pair -->
     <arg name="time_domain" default="device"/><!-- "device", "global", "system" -->
     <arg name="timestamp_clock_type" default=""/><!-- "realtime" or "monotonic", default is realtime. -->
     <arg name="enable_color_undistortion" default="false"/>
@@ -158,6 +159,7 @@
             <param name="publish_tf" value="$(arg publish_tf)"/>
             <param name="tf_publish_rate" value="$(arg tf_publish_rate)"/>
             <param name="enable_frame_sync" value="$(arg enable_frame_sync)"/>
+            <param name="frame_aggregate_mode" value="$(arg frame_aggregate_mode)"/>
             <param name="time_domain" value="$(arg time_domain)"/>
             <param name="timestamp_clock_type" value="$(arg timestamp_clock_type)"/>
             <param name="enable_color_undistortion" value="$(arg enable_color_undistortion)"/>

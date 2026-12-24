@@ -184,6 +184,7 @@ void OBCameraNode::init() {
   setupUndistortionFilters();
   selectBaseStream();
   setupProfiles();
+  validateFrameAggregation(enable_stream_);
   setupFrameTimestampCsvLogger();
   if (enable_enhanced_depth_.load()) {
     std::string message;
@@ -421,6 +422,23 @@ OBCameraNode::ColorQueueStatsSnapshot OBCameraNode::getColorQueueStats(ColorFram
     stats.max_queue_wait_ms = oldest_queue_wait_ms;
   }
   return snapshot;
+}
+
+void OBCameraNode::startColorFrameThreads() {
+  if (!colorFrameThread_ && enable_stream_[COLOR]) {
+    ROS_DEBUG_STREAM("Create color frame read thread.");
+    colorFrameThread_ = std::make_shared<std::thread>([this]() { onNewColorFrameCallback(); });
+  }
+  if (!leftColorFrameThread_ && enable_stream_[COLOR_LEFT]) {
+    ROS_DEBUG_STREAM("Create left color frame read thread.");
+    leftColorFrameThread_ =
+        std::make_shared<std::thread>([this]() { onNewLeftColorFrameCallback(); });
+  }
+  if (!rightColorFrameThread_ && enable_stream_[COLOR_RIGHT]) {
+    ROS_DEBUG_STREAM("Create right color frame read thread.");
+    rightColorFrameThread_ =
+        std::make_shared<std::thread>([this]() { onNewRightColorFrameCallback(); });
+  }
 }
 
 void OBCameraNode::stopColorFrameThreads() {
@@ -674,6 +692,7 @@ void OBCameraNode::getParameters() {
     enable_depth_filter_ = true;
   }
 
+  imu_max_frames_per_packet_ = nh_private_.param<int>("imu_max_frames_per_packet", -1);
   enable_sync_output_accel_gyro_ = nh_private_.param<bool>("enable_sync_output_accel_gyro", false);
   for (const auto& stream_index : HID_STREAMS) {
     std::string param_name = "enable_" + stream_name_[stream_index];
@@ -818,9 +837,9 @@ void OBCameraNode::getParameters() {
   offset_index1_ = nh_private_.param<int>("offset_index1", -1);
   sync_io_voltage_level_ = nh_private_.param<int>("sync_io_voltage_level", -1);
   frame_aggregate_mode_ = nh_private_.param<std::string>("frame_aggregate_mode", "ANY");
-  frame_aggregate_mode_ =
-      normalizeClosedSetParameterValue("frame_aggregate_mode", frame_aggregate_mode_,
-                                       {"full_frame", "color_frame", "ANY", "disable"}, "ANY");
+  frame_aggregate_mode_ = normalizeClosedSetParameterValue(
+      "frame_aggregate_mode", frame_aggregate_mode_,
+      {"full_frame", "color_frame", "ANY", "disable", "depth_ir_pair", "color_depth_pair"}, "ANY");
   interleave_ae_mode_ = nh_private_.param<std::string>("interleave_ae_mode", "");
   interleave_frame_enable_ = nh_private_.param<bool>("interleave_frame_enable", false);
   interleave_skip_enable_ = nh_private_.param<bool>("interleave_skip_enable", false);
@@ -1051,6 +1070,11 @@ int OBCameraNode::init_interleave_laser_param() {
 void OBCameraNode::startStreams() {
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
   if (enable_pipeline_) {
+    if (pipeline_started_ ||
+        std::none_of(IMAGE_STREAMS.begin(), IMAGE_STREAMS.end(),
+                     [this](const auto& index) { return enable_stream_.at(index); })) {
+      return;
+    }
     CHECK_NOTNULL(pipeline_.get());
     if (enable_frame_sync_) {
       ROS_INFO_STREAM_ONCE("Enable frame sync");
@@ -1059,17 +1083,20 @@ void OBCameraNode::startStreams() {
       pipeline_->disableFrameSync();
     }
     try {
-      setupPipelineConfig();
+      pipeline_config_ = buildPipelineConfig(enable_stream_, true);
       pipeline_->start(pipeline_config_, [this](const std::shared_ptr<ob::FrameSet>& frame_set) {
         CHECK_NOTNULL(frame_set.get());
         this->onNewFrameSetCallback(frame_set);
       });
     } catch (const ob::Error& e) {
+      if (frame_aggregate_mode_ == "depth_ir_pair") {
+        throw;
+      }
       ROS_ERROR_STREAM("failed to start pipeline: " << orbbec_camera::formatObErrorWithStatus(e)
                                                     << " try to disable ir stream try again");
       enable_stream_[INFRA0] = false;
       setupImagePublisher(INFRA0);
-      setupPipelineConfig();
+      pipeline_config_ = buildPipelineConfig(enable_stream_, true);
       pipeline_->start(pipeline_config_, [this](const std::shared_ptr<ob::FrameSet>& frame_set) {
         CHECK_NOTNULL(frame_set.get());
         this->onNewFrameSetCallback(frame_set);
@@ -1078,20 +1105,7 @@ void OBCameraNode::startStreams() {
       ROS_ERROR_STREAM("failed to start pipeline");
       throw;
     }
-    if (!colorFrameThread_ && enable_stream_[COLOR]) {
-      ROS_DEBUG_STREAM("Create color frame read thread.");
-      colorFrameThread_ = std::make_shared<std::thread>([this]() { onNewColorFrameCallback(); });
-    }
-    if (!leftColorFrameThread_ && enable_stream_[COLOR_LEFT]) {
-      ROS_DEBUG_STREAM("Create left color frame read thread.");
-      leftColorFrameThread_ =
-          std::make_shared<std::thread>([this]() { onNewLeftColorFrameCallback(); });
-    }
-    if (!rightColorFrameThread_ && enable_stream_[COLOR_RIGHT]) {
-      ROS_DEBUG_STREAM("Create right color frame read thread.");
-      rightColorFrameThread_ =
-          std::make_shared<std::thread>([this]() { onNewRightColorFrameCallback(); });
-    }
+    startColorFrameThreads();
     init_interleave_mode();
     pipeline_started_ = true;
   } else {
@@ -1370,7 +1384,7 @@ void OBCameraNode::stopStream(const stream_index_pair& stream_index) {
 
 void OBCameraNode::publishPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set) {
   try {
-    if (depth_registration_ || enable_colored_point_cloud_) {
+    if (isDepthRegistrationActive() || enable_colored_point_cloud_) {
       if (frame_set->depthFrame() != nullptr && frame_set->colorFrame() != nullptr) {
         publishColoredPointCloud(frame_set);
       }
@@ -1400,7 +1414,7 @@ void OBCameraNode::publishDepthPointCloud(const std::shared_ptr<ob::FrameSet>& f
   }
   CHECK_NOTNULL(pipeline_);
   auto camera_params = pipeline_->getCameraParam();
-  if (depth_registration_ && isGemini330SeriesPID(device_info_->pid())) {
+  if (isDepthRegistrationActive() && isGemini330SeriesPID(device_info_->pid())) {
     // if depth registration is enabled and the device is a Gemini 335, use the rgb intrinsic as the
     // depth intrinsic
     camera_params.depthIntrinsic = camera_params.rgbIntrinsic;
@@ -1456,7 +1470,7 @@ void OBCameraNode::publishDepthPointCloud(const std::shared_ptr<ob::FrameSet>& f
   }
   auto frame_timestamp = getFrameTimestampUs(depth_frame);
   auto timestamp = fromUsToROSTime(frame_timestamp);
-  std::string frame_id = depth_registration_ && align_target_stream_ == OB_STREAM_COLOR
+  std::string frame_id = isDepthRegistrationActive() && align_target_stream_ == OB_STREAM_COLOR
                              ? depth_aligned_frame_id_[DEPTH]
                              : optical_frame_id_[DEPTH];
   cloud_msg_.header.stamp = timestamp;
@@ -1510,7 +1524,7 @@ void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet>&
   auto device_info = device_->getDeviceInfo();
   CHECK_NOTNULL(device_info.get());
   auto pid = device_info->pid();
-  if (depth_registration_ || pid == DABAI_MAX_PID) {
+  if (isDepthRegistrationActive() || pid == DABAI_MAX_PID) {
     camera_params.depthIntrinsic = camera_params.rgbIntrinsic;
   }
 
@@ -2290,6 +2304,11 @@ uint64_t OBCameraNode::getFrameTimestampUs(const std::shared_ptr<ob::Frame>& fra
 }
 
 void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set) {
+  // The SDK may wait for its frame callback while switching hardware alignment.
+  std::shared_lock<std::shared_mutex> frames_lock(stream_toggle_mutex_, std::try_to_lock);
+  if (!frames_lock.owns_lock()) {
+    return;
+  }
   if (!is_running_) {
     ROS_WARN_ONCE("Frame callback called before initialization");
     return;
@@ -2383,7 +2402,7 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
       frame_set->pushFrame(right_ir_frame);
     }
 
-    if (depth_registration_ && align_filter_ && depth_frame) {
+    if (isDepthRegistrationActive() && align_filter_ && depth_frame) {
       if (align_target_stream_ == OB_STREAM_COLOR) {
         publishRawDepthImage(depth_frame);
       }
@@ -2461,7 +2480,7 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
       auto updated_video = updated_frame->as<ob::VideoFrame>();
 
       // For D2C, avoid logging an early unaligned depth frame before align target is available.
-      if (stream_index == DEPTH && depth_registration_) {
+      if (stream_index == DEPTH && isDepthRegistrationActive()) {
         auto align_target_frame_type = STREAM_TYPE_TO_FRAME_TYPE.at(align_target_stream_);
         auto align_target_frame = frame_set->getFrame(align_target_frame_type);
         if (!align_target_frame) {

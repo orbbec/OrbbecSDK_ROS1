@@ -91,6 +91,8 @@ class OBCameraNodeDriver {
   std::shared_ptr<ob::DeviceInfo> device_info_ = nullptr;
   ros::WallTimer check_connection_timer_;
   std::atomic_bool device_connected_{false};
+  std::atomic_bool reconnect_gmsl_{false};
+  std::string gmsl_serial_number_;
   std::atomic_bool stream_configuration_error_{false};
   std::atomic_bool is_alive_{false};
   std::string serial_number_;

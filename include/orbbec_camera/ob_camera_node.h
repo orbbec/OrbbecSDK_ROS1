@@ -46,6 +46,7 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <shared_mutex>
 #include <map>
 #include <set>
 #include <camera_info_manager/camera_info_manager.h>
@@ -323,6 +324,7 @@ class OBCameraNode {
 
   void clearColorFrameQueues();
 
+  void startColorFrameThreads();
   void stopColorFrameThreads();
 
   void setupImageBuffers();
@@ -338,7 +340,10 @@ class OBCameraNode {
 
   void setupTopics();
 
-  void setupPipelineConfig();
+  std::shared_ptr<ob::Config> buildPipelineConfig(const std::map<stream_index_pair, bool> &enabled,
+                                                  bool configure_align_filter);
+  bool isDepthRegistrationActive() const;
+  void validateFrameAggregation(const std::map<stream_index_pair, bool> &enabled) const;
 
   void setupPublishers();
 
@@ -773,6 +778,8 @@ class OBCameraNode {
   ros::ServiceServer switch_ir_data_source_channel_srv_;
   ros::ServiceServer get_lrm_measure_distance_srv_;
   ros::ServiceServer set_filter_srv_;
+  ros::ServiceServer get_user_id_srv_;
+  ros::ServiceServer set_user_id_srv_;
   ros::ServiceServer set_write_customerdata_srv_;
   ros::ServiceServer set_read_customerdata_srv_;
   ros::ServiceServer set_ptp_config_srv_;
@@ -800,6 +807,7 @@ class OBCameraNode {
   bool depth_registration_ = false;
   bool enable_frame_sync_ = false;
   std::recursive_mutex device_lock_;
+  std::shared_mutex stream_toggle_mutex_;
   std::mutex depth_filter_mutex_;
   std::shared_ptr<camera_info_manager::CameraInfoManager> color_camera_info_manager_ = nullptr;
   std::shared_ptr<camera_info_manager::CameraInfoManager> ir_camera_info_manager_ = nullptr;
@@ -923,6 +931,7 @@ class OBCameraNode {
   bool enable_accel_data_correction_ = true;
   bool enable_gyro_data_correction_ = true;
 
+  int imu_max_frames_per_packet_ = -1;
   bool enable_sync_output_accel_gyro_ = false;
   std::shared_ptr<ob::Pipeline> imuPipeline_ = nullptr;
   ros::Publisher imu_gyro_accel_publisher_;

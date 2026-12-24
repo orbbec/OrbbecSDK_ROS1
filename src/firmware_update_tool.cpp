@@ -526,55 +526,62 @@ std::shared_ptr<ob::Device> connectDevice(const std::shared_ptr<ob::Context> &ct
   return device;
 }
 
-std::shared_ptr<ob::Device> waitForReconnect(const std::shared_ptr<ob::Context> &ctx,
-                                             const CliArgs &args, bool require_non_boot = false) {
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(args.reconnect_timeout_sec);
+std::shared_ptr<ob::Device> waitForReconnectUntil(
+    const std::shared_ptr<ob::Context> &ctx, const CliArgs &args,
+    const std::chrono::steady_clock::time_point &deadline, bool is_gmsl,
+    const std::string &expected_serial, const std::string &stage) {
+  std::string last_error = "device not found";
   while (std::chrono::steady_clock::now() < deadline) {
     try {
+      if (is_gmsl) {
+        ctx->refreshDevices();
+      }
       auto device = connectDevice(ctx, args);
-      if (device) {
-        auto device_info = device->getDeviceInfo();
-        const std::string name = device_info->getName();
-        const std::string serial = device_info->getSerialNumber();
-        const bool is_boot = isBootDeviceName(name);
-        ROS_INFO("Device reconnected: %s (%s)", name.c_str(), serial.c_str());
-        if (require_non_boot && is_boot) {
-          ROS_INFO("Device is still in boot stage, waiting for normal mode...");
-          std::this_thread::sleep_for(std::chrono::milliseconds(args.reconnect_poll_ms));
-          continue;
+      if (!device) {
+        throw std::runtime_error("device could not be opened");
+      }
+      auto info = device->getDeviceInfo();
+      const auto device_name = info->getName();
+      const auto device_serial = info->getSerialNumber();
+      const std::string name = device_name ? device_name : "";
+      const std::string serial = device_serial ? device_serial : "";
+      if (name.empty() || isBootDeviceName(name)) {
+        last_error = "device still in bootloader mode";
+      } else if (!expected_serial.empty() && serial != expected_serial) {
+        last_error = "device serial number mismatch";
+      } else {
+        if (is_gmsl) {
+          const auto firmware_version = info->getFirmwareVersion();
+          if (!firmware_version || firmware_version[0] == '\0') {
+            throw std::runtime_error("GMSL firmware version is not ready");
+          }
+          // DeviceInfo can be cached. Require a complete response from the device.
+          OBDeviceTemperature temperature{};
+          uint32_t size = sizeof(temperature);
+          device->getStructuredData(OB_STRUCT_DEVICE_TEMPERATURE,
+                                    reinterpret_cast<uint8_t *>(&temperature), &size);
+          if (size != sizeof(temperature)) {
+            throw std::runtime_error("incomplete device temperature response");
+          }
         }
+        if (std::chrono::steady_clock::now() >= deadline) {
+          last_error = "response arrived after the deadline";
+          break;
+        }
+        ROS_INFO("Device reconnected: %s (%s)", name.c_str(), serial.c_str());
         return device;
       }
     } catch (const ob::Error &e) {
-      ROS_WARN_THROTTLE(5.0, "Reconnect attempt failed (SDK): %s",
-                        orbbec_camera::formatObErrorWithStatus(e).c_str());
+      last_error = orbbec_camera::formatObErrorWithStatus(e);
     } catch (const std::exception &e) {
-      ROS_WARN_THROTTLE(5.0, "Reconnect attempt failed: %s", e.what());
-    } catch (...) {
-      ROS_WARN_THROTTLE(5.0, "Reconnect attempt failed: unknown error");
+      last_error = e.what();
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(args.reconnect_poll_ms));
+    ROS_WARN_THROTTLE(5.0, "Waiting for device recovery: %s", last_error.c_str());
+    std::this_thread::sleep_until(std::min(
+        deadline,
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(args.reconnect_poll_ms)));
   }
-
-  throw std::runtime_error("Timeout waiting for device reconnection");
-}
-
-std::shared_ptr<ob::Device> waitForReconnectUntil(
-    const std::shared_ptr<ob::Context> &ctx, const CliArgs &args, bool require_non_boot,
-    const std::chrono::steady_clock::time_point &deadline) {
-  const auto now = std::chrono::steady_clock::now();
-  if (now >= deadline) {
-    throw std::runtime_error("Timeout waiting for device reconnection");
-  }
-
-  const auto remaining_ms =
-      std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-  CliArgs bounded_args = args;
-  bounded_args.reconnect_timeout_sec = std::max(1, static_cast<int>((remaining_ms + 999) / 1000));
-  bounded_args.reconnect_poll_ms =
-      std::max(100, std::min(bounded_args.reconnect_poll_ms, static_cast<int>(remaining_ms)));
-  return waitForReconnect(ctx, bounded_args, require_non_boot);
+  throw std::runtime_error(stage + (is_gmsl ? " GMSL" : "") + " recovery timed out: " + last_error);
 }
 
 bool updatePresetFirmware(const std::shared_ptr<ob::Device> &device, const std::string &path_arg,
@@ -674,6 +681,17 @@ FirmwareUpdateResult updateFirmware(const std::shared_ptr<ob::Device> &device,
       [&result, &last_logged_state, &last_logged_bucket](OBFwUpdateState state, const char *message,
                                                          uint8_t percent) {
         result.final_state = state;
+        if (state < 0 && result.error_message.empty()) {
+          result.error_message =
+              "Firmware update failed with state " + std::to_string(static_cast<int>(state));
+          if (message && *message) {
+            result.error_message += std::string(": ") + message;
+          }
+        } else if (state == STAT_DONE || state == STAT_DONE_WITH_DUPLICATES ||
+                   state == STAT_DONE_REBOOT_AND_REUPDATE) {
+          result.success = true;
+          result.need_reupdate = state == STAT_DONE_REBOOT_AND_REUPDATE;
+        }
         const int bucket = progressBucket(percent, kProgressBucketSizePercent);
         const bool first_log = (last_logged_bucket < 0);
         if (shouldPrintProgressLog(first_log, state, last_logged_state, bucket, last_logged_bucket,
@@ -685,13 +703,12 @@ FirmwareUpdateResult updateFirmware(const std::shared_ptr<ob::Device> &device,
       },
       false);
 
-  if (result.final_state == STAT_DONE || result.final_state == STAT_DONE_REBOOT_AND_REUPDATE) {
-    result.success = true;
-    result.need_reupdate = (result.final_state == STAT_DONE_REBOOT_AND_REUPDATE);
+  if (!result.error_message.empty()) {
+    result.success = false;
+    return result;
   }
-
   if (!result.success) {
-    result.error_message = "Firmware update failed with state: " +
+    result.error_message = "Firmware update returned without a completion callback, last state " +
                            std::to_string(static_cast<int>(result.final_state));
     return result;
   }
@@ -702,6 +719,8 @@ FirmwareUpdateResult updateFirmware(const std::shared_ptr<ob::Device> &device,
   ROS_INFO("Rebooting device after firmware update...");
   device->reboot();
   ROS_INFO("Device reboot command sent.");
+  // Allow the device to leave its pre-reboot state before probing it again.
+  std::this_thread::sleep_for(std::chrono::seconds(1));
   return result;
 }
 
@@ -721,6 +740,7 @@ int main(int argc, char **argv) {
   }
 
   ros::init(argc, argv, "firmware_update_tool", ros::init_options::NoRosout);
+  ros::Time::init();  // Throttled reconnect warnings need a clock without a NodeHandle.
 
   try {
     const auto sdk_log_path =
@@ -774,6 +794,18 @@ int main(int argc, char **argv) {
         }
 
         if (!run_args.firmware_path.empty()) {
+          const auto connection = device_info->getConnectionType();
+          const bool is_gmsl = connection && std::string(connection) == "GMSL2";
+          const auto serial = device_info->getSerialNumber();
+          const std::string expected_serial = serial ? serial : "";
+          // A USB UID may change across reboot. Keep direct connections on the original IP.
+          if (run_args.device_ip.empty() && !expected_serial.empty()) {
+            run_args.serial_number = expected_serial;
+          } else if (run_args.device_ip.empty() && run_args.usb_port.empty() &&
+                     device_info->getUid()) {
+            run_args.usb_port = device_info->getUid();
+          }
+          device_info.reset();
           auto first_update = updateFirmware(device, run_args.firmware_path, firmware_log_enabled);
           if (!first_update.success) {
             throw std::runtime_error(first_update.error_message.empty()
@@ -781,11 +813,17 @@ int main(int argc, char **argv) {
                                          : first_update.error_message);
           }
 
+          auto reconnect = [&](const std::chrono::steady_clock::time_point &deadline,
+                               const std::string &stage) {
+            device.reset();
+            device =
+                waitForReconnectUntil(ctx, run_args, deadline, is_gmsl, expected_serial, stage);
+          };
           if (first_update.need_reupdate) {
             ROS_INFO("Firmware requires reboot and second update. Waiting for device reconnect...");
             const auto second_deadline = std::chrono::steady_clock::now() +
                                          std::chrono::seconds(run_args.reconnect_timeout_sec);
-            device = waitForReconnectUntil(ctx, run_args, true, second_deadline);
+            reconnect(second_deadline, "First stage completed, second stage not started.");
             firmware_log_enabled = enable_firmware_log && enableFirmwareLog(device);
             bool second_ok = false;
             while (std::chrono::steady_clock::now() < second_deadline) {
@@ -804,13 +842,13 @@ int main(int argc, char **argv) {
                     ROS_WARN("Second firmware update attempt failed: %s, retrying...",
                              second_update.error_message.c_str());
                   }
-                  device = waitForReconnectUntil(ctx, run_args, true, second_deadline);
+                  reconnect(second_deadline, "Second stage incomplete.");
                   firmware_log_enabled = enable_firmware_log && enableFirmwareLog(device);
                   continue;
                 }
                 if (second_update.need_reupdate) {
                   ROS_WARN("Second attempt still requires reupdate, waiting and retrying...");
-                  device = waitForReconnectUntil(ctx, run_args, true, second_deadline);
+                  reconnect(second_deadline, "Second stage incomplete.");
                   firmware_log_enabled = enable_firmware_log && enableFirmwareLog(device);
                   continue;
                 }
@@ -819,7 +857,7 @@ int main(int argc, char **argv) {
               } catch (const ob::Error &e) {
                 ROS_WARN("Second update transient error: %s, retrying...",
                          orbbec_camera::formatObErrorWithStatus(e).c_str());
-                device = waitForReconnectUntil(ctx, run_args, true, second_deadline);
+                reconnect(second_deadline, "Second stage incomplete.");
                 firmware_log_enabled = enable_firmware_log && enableFirmwareLog(device);
               }
             }
@@ -827,6 +865,9 @@ int main(int argc, char **argv) {
               throw std::runtime_error("Second firmware update failed after retries");
             }
           }
+          reconnect(std::chrono::steady_clock::now() +
+                        std::chrono::seconds(run_args.reconnect_timeout_sec),
+                    "Firmware write completed.");
         }
 
         success_count++;

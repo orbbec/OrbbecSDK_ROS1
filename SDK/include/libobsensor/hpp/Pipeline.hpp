@@ -385,6 +385,20 @@ public:
     }
 
     /**
+     * @brief Switch the pipeline configuration while streaming.
+     * @details Only the streams that are added, removed or whose profile has been changed are
+     *          started/stopped, the streams that stay enabled keep running without interruption.
+     *          When the pipeline is not streaming the configuration is just replaced.
+     *
+     * @param[in] config The new configuration of the pipeline
+     */
+    void switchConfig(std::shared_ptr<Config> config) const {
+        ob_error *error = nullptr;
+        ob_pipeline_switch_config(impl_, config ? config->getImpl() : nullptr, &error);
+        Error::handle(&error);
+    }
+
+    /**
      * @brief Wait for frameset
      *
      * @param[in] timeoutMs The waiting timeout in milliseconds

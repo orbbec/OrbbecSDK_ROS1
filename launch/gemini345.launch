@@ -147,7 +147,7 @@
     <arg name="enable_firmware_log" default="false"/>
     <arg name="monitor_poll_interval_sec" default="-1"/>
     <arg name="enable_hardware_reset" default="false"/>
-    <arg name="frame_aggregate_mode" default="ANY"/>
+    <arg name="frame_aggregate_mode" default="ANY"/> <!-- full_frame, color_frame, ANY, disable, depth_ir_pair, color_depth_pair -->
 
     <group ns="$(arg camera_name)">
         <node name="camera" pkg="orbbec_camera" type="orbbec_camera_node" output="screen">
